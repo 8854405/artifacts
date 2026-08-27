@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>销售Agent自主成交工作流设计</title>
+<style>
+  :root{
+    --bg:#0f1420; --card:#171e2e; --card2:#1d2639; --line:#2c3a55;
+    --txt:#e8edf6; --sub:#9db0cc; --accent:#4da3ff; --green:#3ecf8e;
+    --orange:#ffb454; --red:#ff6b6b; --purple:#b48cff;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.6;padding:32px 16px}
+  .wrap{max-width:1080px;margin:0 auto}
+  h1{font-size:26px;margin-bottom:6px}
+  .subtitle{color:var(--sub);margin-bottom:28px;font-size:14px}
+  h2{font-size:19px;margin:36px 0 14px;padding-left:10px;border-left:4px solid var(--accent)}
+  h3{font-size:15px;margin:18px 0 8px;color:var(--accent)}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
+  .principle{display:flex;gap:12px;margin-bottom:12px;align-items:flex-start}
+  .principle:last-child{margin-bottom:0}
+  .pnum{flex:0 0 26px;height:26px;border-radius:50%;background:var(--accent);color:#08101f;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:13px;margin-top:2px}
+  .principle b{color:var(--txt)}
+  .principle span{color:var(--sub);font-size:14px}
+  svg{width:100%;height:auto;display:block}
+  .svgbox{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:16px;overflow-x:auto}
+  .legend{display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:var(--sub);padding:0 8px 8px}
+  .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+  /* 状态机条 */
+  .stages{display:flex;flex-wrap:wrap;gap:0;align-items:center}
+  .stage{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;text-align:center;min-width:104px}
+  .stage b{display:block;font-size:13px}
+  .stage span{font-size:11px;color:var(--sub)}
+  .sarrow{color:var(--accent);font-size:18px;padding:0 6px}
+  .stage.final{border-color:var(--green)}
+  .stage.lost{border-color:var(--red)}
+  /* 节点卡片 */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+  .node{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;font-size:13px}
+  .node h4{font-size:15px;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+  .tag{font-size:10px;padding:2px 8px;border-radius:10px;font-weight:600}
+  .tag.ai{background:rgba(77,163,255,.15);color:var(--accent)}
+  .tag.code{background:rgba(62,207,142,.15);color:var(--green)}
+  .tag.human{background:rgba(255,180,84,.15);color:var(--orange)}
+  .node dl{display:grid;grid-template-columns:52px 1fr;gap:4px 8px}
+  .node dt{color:var(--sub)}
+  .node dd{color:var(--txt)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--card2);color:var(--sub);font-weight:600}
+  .hl{color:var(--orange)}
+  .ok{color:var(--green)}
+  footer{color:var(--sub);font-size:12px;text-align:center;margin-top:40px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>🤝 销售Agent自主成交工作流</h1>
+<div class="subtitle">目标：自主推进合作直至客户付款成交 · 仅在完全无法确定时求助人工 · 人工回答后自动沉淀进知识库</div>
+
+<!-- ============ 设计原则 ============ -->
+<h2>一、防失控设计原则（本设计的核心约束）</h2>
+<div class="panel">
+  <div class="principle"><div class="pnum">1</div><div><b>单一职责节点</b><br><span>每个AI节点只做一个判断或一段生成，提示词短小固定。绝不出现"又要理解意图、又要查资料、又要写回复、还要决定流程"的巨型节点。</span></div></div>
+  <div class="principle"><div class="pnum">2</div><div><b>流程控制归代码，不归AI</b><br><span>状态流转、节点调度、重试、超时全部由确定性编排器（代码）执行。AI 只输出结构化结果，永远不决定"下一步调用谁"。</span></div></div>
+  <div class="principle"><div class="pnum">3</div><div><b>结构化输出 + Schema 校验</b><br><span>所有AI节点输出固定 JSON，编排器逐字段校验。校验失败自动重试 1 次，仍失败即转人工——绝不带着坏数据往下走。</span></div></div>
+  <div class="principle"><div class="pnum">4</div><div><b>上下文按需裁剪</b><br><span>每个节点只喂它需要的字段（如意图识别只看最近5条消息+当前阶段），不灌全量历史，避免长上下文稀释指令。</span></div></div>
+  <div class="principle"><div class="pnum">5</div><div><b>敏感动作硬闸门</b><br><span>报价折扣、收款金额、承诺条款全部走白名单+代码校验（如收款金额必须等于已确认报价单金额），AI 无越权空间。支付是否到账由 webhook/后台查单确认，不由AI判断。</span></div></div>
+  <div class="principle"><div class="pnum">6</div><div><b>诚实降级</b><br><span>知识检索无结果、置信度不足、连续无进展时，规定动作是"求助人工"，而不是让模型发挥。宁可慢，不可编。</span></div></div>
+</div>
+
+<!-- ============ 阶段状态机 ============ -->
+<h2>二、销售阶段状态机（编排器维护，AI只读）</h2>
+<div class="panel">
+  <div class="stages">
+    <div class="stage"><b>S0 新线索</b><span>获得联系方式</span></div><div class="sarrow">→</div>
+    <div class="stage"><b>S1 已建联</b><span>客户有回应</span></div><div class="sarrow">→</div>
+    <div class="stage"><b>S2 需求确认</b><span>痛点/预算/时间线</span></div><div class="sarrow">→</div>
+    <div class="stage"><b>S3 方案报价</b><span>已发正式报价</span></div><div class="sarrow">→</div>
+    <div class="stage"><b>S4 异议处理</b><span>答疑/比价/议价</span></div><div class="sarrow">→</div>
+    <div class="stage"><b>S5 催付</b><span>已发收款链接</span></div><div class="sarrow">→</div>
+    <div class="stage final"><b>S6 成交 ✓</b><span>到账确认</span></div>
+  </div>
+  <div style="margin-top:12px;color:var(--sub);font-size:13px">任一阶段沉默超阈值 → 进入跟进队列；多轮跟进无效 → <span style="color:var(--red)">S7 搁置/流失</span>（保留档案，定期低频唤醒）。每个阶段有<b class="hl">明确的推进检查清单</b>，由独立小节点 N7 判断是否满足，避免"凭感觉推进"。</div>
+</div>
+
+<!-- ============ 主工作流图 ============ -->
+<h2>三、主工作流图（每条客户消息 / 每次定时跟进触发一轮）</h2>
+<div class="svgbox">
+  <div class="legend">
+    <span><i style="background:#4da3ff"></i>AI 节点（单一职责）</span>
+    <span><i style="background:#3ecf8e"></i>代码/工具节点（确定性）</span>
+    <span><i style="background:#ffb454"></i>人工参与</span>
+    <span><i style="background:#b48cff"></i>数据/知识库</span>
+  </div>
+  <svg viewBox="0 0 1040 700" xmlns="http://www.w3.org/2000/svg" font-family="PingFang SC,Microsoft YaHei,sans-serif">
+    <defs>
+      <marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#7c93b8"/></marker>
+      <marker id="arg" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#3ecf8e"/></marker>
+      <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#ff6b6b"/></marker>
+      <marker id="arp" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#b48cff"/></marker>
+    </defs>
+    <style>
+      .b{rx:10;stroke-width:1.5}
+      .ai{fill:#14243d;stroke:#4da3ff}
+      .cd{fill:#122b22;stroke:#3ecf8e}
+      .hm{fill:#2e2413;stroke:#ffb454}
+      .db{fill:#241a38;stroke:#b48cff}
+      .t{fill:#e8edf6;font-size:14px;font-weight:600}
+      .s{fill:#9db0cc;font-size:11px}
+      .lb{fill:#7c93b8;font-size:11px}
+      .fl{fill:none;stroke:#7c93b8;stroke-width:1.6}
+    </style>
+
+    <!-- 入口 -->
+    <rect class="b cd" x="30" y="30" width="150" height="52"/>
+    <text class="t" x="105" y="52" text-anchor="middle">📩 客户新消息</text>
+    <text class="s" x="105" y="70" text-anchor="middle">webhook 触发</text>
+    <rect class="b cd" x="30" y="110" width="150" height="52"/>
+    <text class="t" x="105" y="132" text-anchor="middle">⏰ 跟进调度器</text>
+    <text class="s" x="105" y="150" text-anchor="middle">定时器·按阶段生成任务</text>
+
+    <!-- 编排器 -->
+    <rect class="b cd" x="240" y="60" width="160" height="62"/>
+    <text class="t" x="320" y="86" text-anchor="middle">编排器（代码）</text>
+    <text class="s" x="320" y="104" text-anchor="middle">状态机·调度·校验·重试</text>
+    <path class="fl" d="M180 56 L240 78" marker-end="url(#ar)"/>
+    <path class="fl" d="M180 136 L240 106" marker-end="url(#ar)"/>
+
+    <!-- 管线 N1-N4 -->
+    <rect class="b ai" x="460" y="30" width="140" height="52"/>
+    <text class="t" x="530" y="52" text-anchor="middle">N1 意图识别</text>
+    <text class="s" x="530" y="70" text-anchor="middle">分类：咨询/异议/议价…</text>
+    <path class="fl" d="M400 78 L460 60" marker-end="url(#ar)"/>
+
+    <rect class="b ai" x="650" y="30" width="140" height="52"/>
+    <text class="t" x="720" y="52" text-anchor="middle">N2 信息抽取</text>
+    <text class="s" x="720" y="70" text-anchor="middle">更新客户档案字段</text>
+    <path class="fl" d="M600 56 L650 56" marker-end="url(#ar)"/>
+
+    <rect class="b db" x="840" y="30" width="160" height="52"/>
+    <text class="t" x="920" y="52" text-anchor="middle">N3 知识检索</text>
+    <text class="s" x="920" y="70" text-anchor="middle">KB查询 → 条目+置信度</text>
+    <path class="fl" d="M790 56 L840 56" marker-end="url(#ar)"/>
+
+    <!-- N4 决策 -->
+    <rect class="b ai" x="840" y="150" width="160" height="56"/>
+    <text class="t" x="920" y="172" text-anchor="middle">N4 动作决策</text>
+    <text class="s" x="920" y="190" text-anchor="middle">输出单一动作指令</text>
+    <path class="fl" d="M920 82 L920 150" marker-end="url(#ar)"/>
+
+    <!-- 三条分支标签 -->
+    <text class="lb" x="600" y="215">① 回复/跟进/报价</text>
+    <text class="lb" x="430" y="300" >② 发起收款（仅S4/S5允许）</text>
+    <text class="lb" x="855" y="255">③ 无法确定 → 求助</text>
+
+    <!-- 分支① 回复链 -->
+    <rect class="b ai" x="530" y="240" width="150" height="52"/>
+    <text class="t" x="605" y="262" text-anchor="middle">N5 回复生成</text>
+    <text class="s" x="605" y="280" text-anchor="middle">按给定要点写话术</text>
+    <path class="fl" d="M840 185 C 720 185 660 210 640 240" marker-end="url(#ar)"/>
+
+    <rect class="b ai" x="530" y="330" width="150" height="52"/>
+    <text class="t" x="605" y="352" text-anchor="middle">N6 出口校验</text>
+    <text class="s" x="605" y="370" text-anchor="middle">红线检查：越权/编造/合规</text>
+    <path class="fl" d="M605 292 L605 330" marker-end="url(#ar)"/>
+    <!-- 打回重写 -->
+    <path class="fl" d="M680 348 C 720 340 720 290 680 275" stroke="#ff6b6b" marker-end="url(#arr)"/>
+    <text class="lb" x="700" y="316" fill="#ff6b6b">打回≤1次</text>
+
+    <rect class="b cd" x="530" y="420" width="150" height="52"/>
+    <text class="t" x="605" y="442" text-anchor="middle">✉️ 发送给客户</text>
+    <text class="s" x="605" y="460" text-anchor="middle">写入会话记录</text>
+    <path class="fl" d="M605 382 L605 420" marker-end="url(#arg)" stroke="#3ecf8e"/>
+
+    <!-- 分支② 收款链 -->
+    <rect class="b cd" x="240" y="240" width="150" height="52"/>
+    <text class="t" x="315" y="262" text-anchor="middle">💰 发起收款</text>
+    <text class="s" x="315" y="280" text-anchor="middle">金额=报价单·代码硬校验</text>
+    <path class="fl" d="M840 178 C 560 165 430 200 370 240" marker-end="url(#ar)"/>
+
+    <rect class="b cd" x="240" y="330" width="150" height="52"/>
+    <text class="t" x="315" y="352" text-anchor="middle">🏦 支付确认</text>
+    <text class="s" x="315" y="370" text-anchor="middle">webhook/查单·非AI判断</text>
+    <path class="fl" d="M315 292 L315 330" marker-end="url(#ar)"/>
+
+    <rect class="b cd" x="240" y="420" width="150" height="52"/>
+    <text class="t" x="315" y="442" text-anchor="middle">🎉 成交归档 S6</text>
+    <text class="s" x="315" y="460" text-anchor="middle">合同/交付交接·复盘入库</text>
+    <path class="fl" d="M315 382 L315 420" marker-end="url(#arg)" stroke="#3ecf8e"/>
+
+    <!-- 分支③ 求助链 -->
+    <rect class="b ai" x="840" y="290" width="160" height="52"/>
+    <text class="t" x="920" y="312" text-anchor="middle">N9 求助卡片</text>
+    <text class="s" x="920" y="330" text-anchor="middle">问题+已查来源+上下文</text>
+    <path class="fl" d="M920 206 L920 290" marker-end="url(#ar)"/>
+
+    <rect class="b hm" x="840" y="380" width="160" height="52"/>
+    <text class="t" x="920" y="402" text-anchor="middle">🙋 人工群应答</text>
+    <text class="s" x="920" y="420" text-anchor="middle">@销售主管 · 给出答案</text>
+    <path class="fl" d="M920 342 L920 380" marker-end="url(#ar)"/>
+
+    <rect class="b ai" x="840" y="470" width="160" height="52"/>
+    <text class="t" x="920" y="492" text-anchor="middle">N10 知识提炼</text>
+    <text class="s" x="920" y="510" text-anchor="middle">剥离隐私→通用知识条目</text>
+    <path class="fl" d="M920 432 L920 470" marker-end="url(#ar)"/>
+
+    <rect class="b db" x="840" y="560" width="160" height="52"/>
+    <text class="t" x="920" y="582" text-anchor="middle">N11 KB写入</text>
+    <text class="s" x="920" y="600" text-anchor="middle">查重/冲突检测·标记来源</text>
+    <path class="fl" d="M920 522 L920 560" marker-end="url(#ar)"/>
+
+    <!-- 知识回流 -->
+    <path class="fl" d="M1000 586 C 1035 560 1035 110 1000 66" stroke="#b48cff" stroke-dasharray="5 4" marker-end="url(#arp)"/>
+    <text class="lb" x="1006" y="340" fill="#b48cff" transform="rotate(90 1022 340)">知识回流 → 下次直接答</text>
+
+    <!-- 人工答案同时回客户 -->
+    <path class="fl" d="M840 412 C 740 420 700 400 682 375" stroke="#ffb454" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+    <text class="lb" x="712" y="405" fill="#ffb454">答案经N5包装回复客户</text>
+
+    <!-- N7 阶段评估 -->
+    <rect class="b ai" x="30" y="560" width="160" height="56"/>
+    <text class="t" x="110" y="582" text-anchor="middle">N7 阶段评估</text>
+    <text class="s" x="110" y="600" text-anchor="middle">对照清单判断是否推进</text>
+    <path class="fl" d="M530 452 C 380 480 250 520 190 566" marker-end="url(#ar)"/>
+    <rect class="b cd" x="240" y="560" width="180" height="56"/>
+    <text class="t" x="330" y="582" text-anchor="middle">状态机更新（代码）</text>
+    <text class="s" x="330" y="600" text-anchor="middle">推进阶段 / 维持 / 转搁置</text>
+    <path class="fl" d="M190 588 L240 588" marker-end="url(#ar)"/>
+    <text class="lb" x="60" y="540">每轮结束后独立执行，与回复生成解耦</text>
+  </svg>
+</div>
+
+<!-- ============ 求助闭环图 ============ -->
+<h2>四、人工求助 &amp; 知识回流闭环（放大细节）</h2>
+<div class="svgbox">
+  <svg viewBox="0 0 1040 330" xmlns="http://www.w3.org/2000/svg" font-family="PingFang SC,Microsoft YaHei,sans-serif">
+    <defs>
+      <marker id="ar2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#7c93b8"/></marker>
+      <marker id="arp2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#b48cff"/></marker>
+    </defs>
+    <style>
+      .b2{rx:10;stroke-width:1.5}
+      .tt{fill:#e8edf6;font-size:13px;font-weight:600}
+      .ss{fill:#9db0cc;font-size:11px}
+      .ll{fill:#7c93b8;font-size:11px}
+      .ff{fill:none;stroke:#7c93b8;stroke-width:1.6}
+    </style>
+    <!-- 触发条件 -->
+    <rect class="b2" x="20" y="30" width="230" height="150" fill="#2b1a1a" stroke="#ff6b6b"/>
+    <text class="tt" x="135" y="55" text-anchor="middle" fill="#ff6b6b">触发条件（满足任一）</text>
+    <text class="ss" x="36" y="80">· KB无答案且必须回答（置信度&lt;阈值）</text>
+    <text class="ss" x="36" y="100">· N6校验两次不通过</text>
+    <text class="ss" x="36" y="120">· 客户点名要人工/投诉/法务/退款</text>
+    <text class="ss" x="36" y="140">· 越权折扣或非标条款请求</text>
+    <text class="ss" x="36" y="160">· 同一问题3轮未解决</text>
+
+    <rect class="b2" x="310" y="60" width="170" height="90" fill="#14243d" stroke="#4da3ff"/>
+    <text class="tt" x="395" y="88" text-anchor="middle">N9 求助卡片生成</text>
+    <text class="ss" x="395" y="108" text-anchor="middle">问题摘要 · 已查过哪些来源</text>
+    <text class="ss" x="395" y="126" text-anchor="middle">客户上下文 · 建议答案(如有)</text>
+    <path class="ff" d="M250 105 L310 105" marker-end="url(#ar2)"/>
+
+    <rect class="b2" x="540" y="60" width="170" height="90" fill="#2e2413" stroke="#ffb454"/>
+    <text class="tt" x="625" y="88" text-anchor="middle">🙋 人工应答群</text>
+    <text class="ss" x="625" y="108" text-anchor="middle">超时升级：30分钟未答</text>
+    <text class="ss" x="625" y="126" text-anchor="middle">→ @上级 · 客户侧先安抚</text>
+    <path class="ff" d="M480 105 L540 105" marker-end="url(#ar2)"/>
+
+    <rect class="b2" x="770" y="60" width="170" height="90" fill="#14243d" stroke="#4da3ff"/>
+    <text class="tt" x="855" y="88" text-anchor="middle">N10 知识提炼</text>
+    <text class="ss" x="855" y="108" text-anchor="middle">判断：通用知识 or 一次性特例</text>
+    <text class="ss" x="855" y="126" text-anchor="middle">通用 → 生成候选KB条目</text>
+    <path class="ff" d="M710 105 L770 105" marker-end="url(#ar2)"/>
+
+    <rect class="b2" x="540" y="220" width="170" height="80" fill="#241a38" stroke="#b48cff"/>
+    <text class="tt" x="625" y="248" text-anchor="middle">N11 KB写入</text>
+    <text class="ss" x="625" y="268" text-anchor="middle">查重合并 · 冲突时标记待审</text>
+    <text class="ss" x="625" y="286" text-anchor="middle">记录来源与生效日期</text>
+    <path class="ff" d="M855 150 C 855 200 760 230 710 245" marker-end="url(#ar2)"/>
+
+    <rect class="b2" x="240" y="220" width="200" height="80" fill="#241a38" stroke="#b48cff"/>
+    <text class="tt" x="340" y="248" text-anchor="middle">📚 知识库</text>
+    <text class="ss" x="340" y="268" text-anchor="middle">产品/价格/流程/异议话术/案例</text>
+    <text class="ss" x="340" y="286" text-anchor="middle">下次同类问题 → 不再求助</text>
+    <path class="ff" d="M540 260 L440 260" marker-end="url(#arp2)" stroke="#b48cff"/>
+
+    <text class="ll" x="250" y="200" fill="#b48cff">闭环效果：同一问题只麻烦人工一次</text>
+    <!-- 特例分支 -->
+    <path class="ff" d="M940 105 C 990 110 990 180 950 200" stroke-dasharray="4 4"/>
+    <text class="ll" x="880" y="185">一次性特例 → 只答客户，不入库</text>
+  </svg>
+</div>
+
+<!-- ============ 节点清单 ============ -->
+<h2>五、节点清单（每个节点足够小、可独立测试）</h2>
+<div class="grid">
+  <div class="node"><h4>编排器 <span class="tag code">代码</span></h4>
+    <dl><dt>职责</dt><dd>状态机维护、节点调度、JSON校验、重试、幂等去重、超时兜底</dd>
+    <dt>要点</dt><dd>唯一的"流程大脑"，全部确定性逻辑，AI永不接管流程控制</dd></dl></div>
+
+  <div class="node"><h4>N1 意图识别 <span class="tag ai">AI·小模型可</span></h4>
+    <dl><dt>输入</dt><dd>最近5条消息 + 当前阶段</dd>
+    <dt>输出</dt><dd>{意图: 咨询|异议|议价|同意|拖延|投诉|闲聊, 情绪, 是否新问题}</dd>
+    <dt>失败</dt><dd>重试1次 → 默认"咨询"并降低后续置信度</dd></dl></div>
+
+  <div class="node"><h4>N2 信息抽取 <span class="tag ai">AI·小模型可</span></h4>
+    <dl><dt>输入</dt><dd>本条消息 + 客户档案当前值</dd>
+    <dt>输出</dt><dd>档案增量：预算/需求/决策人/时间线/竞品（仅新增字段）</dd>
+    <dt>要点</dt><dd>只抽取不推测；无新信息则输出空增量</dd></dl></div>
+
+  <div class="node"><h4>N3 知识检索 <span class="tag code">代码+向量检索</span></h4>
+    <dl><dt>输入</dt><dd>N1输出的问题要点</dd>
+    <dt>输出</dt><dd>Top-K知识条目 + 相似度分数</dd>
+    <dt>要点</dt><dd>分数低于阈值即报告"无可靠答案"，是求助人工的主要信号源</dd></dl></div>
+
+  <div class="node"><h4>N4 动作决策 <span class="tag ai">AI</span></h4>
+    <dl><dt>输入</dt><dd>阶段 + 意图 + 档案摘要 + 检索置信度</dd>
+    <dt>输出</dt><dd>单一动作：{回复(附要点) | 报价 | 发起收款 | 求助人工 | 静默}</dd>
+    <dt>要点</dt><dd>只选动作不写内容；"发起收款"仅在S4/S5被编排器放行</dd></dl></div>
+
+  <div class="node"><h4>N5 回复生成 <span class="tag ai">AI</span></h4>
+    <dl><dt>输入</dt><dd>N4给定的要点 + 命中的KB条目 + 语气规范</dd>
+    <dt>输出</dt><dd>一条客户消息文本</dd>
+    <dt>要点</dt><dd>只能基于给定素材写，禁止引入素材外的事实</dd></dl></div>
+
+  <div class="node"><h4>N6 出口校验 <span class="tag ai">AI·独立提示词</span></h4>
+    <dl><dt>输入</dt><dd>拟发送文本 + 红线清单</dd>
+    <dt>输出</dt><dd>{通过 | 打回(原因) | 升级人工}</dd>
+    <dt>要点</dt><dd>与N5完全隔离的"第二双眼睛"；打回最多1次，二次失败即升级</dd></dl></div>
+
+  <div class="node"><h4>N7 阶段评估 <span class="tag ai">AI·小模型可</span></h4>
+    <dl><dt>输入</dt><dd>当前阶段检查清单 + 档案 + 本轮结果</dd>
+    <dt>输出</dt><dd>{满足推进: 是/否, 缺失项}</dd>
+    <dt>要点</dt><dd>对照清单逐项打钩，不做开放推理；缺失项喂给下轮跟进</dd></dl></div>
+
+  <div class="node"><h4>N8 跟进调度 <span class="tag code">代码定时器</span></h4>
+    <dl><dt>职责</dt><dd>按"阶段×沉默时长"查表生成跟进任务（如S3报价后48h未回→跟进）</dd>
+    <dt>要点</dt><dd>频控保护：同一客户每日跟进上限，防骚扰</dd></dl></div>
+
+  <div class="node"><h4>N9 求助卡片 <span class="tag ai">AI</span></h4>
+    <dl><dt>输入</dt><dd>卡点问题 + 已查来源列表 + 客户上下文</dd>
+    <dt>输出</dt><dd>发到人工群的结构化求助卡（附建议答案供人工一键确认）</dd>
+    <dt>要点</dt><dd>必须写明"查过什么、为什么不确定"，禁止裸提问</dd></dl></div>
+
+  <div class="node"><h4>人工应答 <span class="tag human">人工</span></h4>
+    <dl><dt>职责</dt><dd>销售主管在群内回答/确认建议答案</dd>
+    <dt>兜底</dt><dd>30分钟未答自动@上级；客户侧由N5先发送安抚话术</dd></dl></div>
+
+  <div class="node"><h4>N10 知识提炼 <span class="tag ai">AI</span></h4>
+    <dl><dt>输入</dt><dd>原问题 + 人工答案</dd>
+    <dt>输出</dt><dd>{是否通用知识, 候选KB条目(剥离客户隐私), 建议分类}</dd>
+    <dt>要点</dt><dd>一次性特例不入库；客户个人信息绝不入库</dd></dl></div>
+
+  <div class="node"><h4>N11 KB写入 <span class="tag code">代码+AI查重</span></h4>
+    <dl><dt>职责</dt><dd>相似条目合并、与既有条目冲突时标记"待管理员审核"</dd>
+    <dt>要点</dt><dd>每条记录来源（哪次求助、谁回答的）和日期，可追溯可回滚</dd></dl></div>
+
+  <div class="node"><h4>收款/支付确认 <span class="tag code">代码+支付API</span></h4>
+    <dl><dt>职责</dt><dd>生成收款链接（金额=已确认报价单，硬校验）；webhook确认到账后置S6</dd>
+    <dt>要点</dt><dd>钱相关零AI参与判断；到账前催付走N8节奏表</dd></dl></div>
+</div>
+
+<!-- ============ 稳定性机制表 ============ -->
+<h2>六、稳定输出保障机制一览</h2>
+<div class="panel">
+<table>
+  <tr><th style="width:22%">风险</th><th style="width:38%">机制</th><th>兜底</th></tr>
+  <tr><td>节点任务过重 → 忽略要求</td><td>11个节点各管一件事，提示词短小固定，上下文按需裁剪</td><td>任何节点可单独回归测试（固定输入→固定期望输出）</td></tr>
+  <tr><td>输出格式漂移</td><td>全节点 JSON Schema 校验</td><td>重试1次 → 转人工，坏数据不下传</td></tr>
+  <tr><td>AI编造事实</td><td>N5只能用给定素材；N6独立复核红线</td><td>打回≤1次，二次失败升级人工</td></tr>
+  <tr><td>越权承诺/金额错误</td><td>折扣白名单、收款金额=报价单的代码硬校验</td><td>不匹配直接拒绝执行并求助</td></tr>
+  <tr><td>流程跑飞</td><td>状态机+推进检查清单，AI不控制流程</td><td>非法状态跳转被编排器拒绝</td></tr>
+  <tr><td>反复骚扰客户</td><td>跟进频控表（每日上限、阶段节奏）</td><td class="ok">超限自动静默转搁置</td></tr>
+  <tr><td>同一问题反复求助人工</td><td>N10/N11 知识闭环，答案沉淀复用</td><td class="ok">KB命中率作为周报指标监控</td></tr>
+  <tr><td>假成交</td><td>到账以支付webhook/后台查单为准</td><td class="ok">客户口头"已付"≠S6</td></tr>
+</table>
+</div>
+
+<footer>销售Agent自主成交工作流 · 设计稿 v1</footer>
+</div>
+</body>
+</html>
